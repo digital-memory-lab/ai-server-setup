@@ -1,0 +1,27 @@
+[Unit]
+Description=CPU-based Embedding Server (Sentence Transformers)
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/server-setup
+Environment="PATH=/root/server-setup/vllm-env/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="EMBEDDING_API_KEY=YOUR_API_KEY_HERE"
+
+ExecStart=/root/server-setup/vllm-env/bin/python /root/server-setup/embedding_server.py
+
+Restart=on-failure
+RestartSec=10
+
+# Resource limits
+LimitNOFILE=65536
+LimitNPROC=65536
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=embedding
+
+[Install]
+WantedBy=multi-user.target

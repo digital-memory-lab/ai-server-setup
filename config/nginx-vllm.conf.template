@@ -1,0 +1,133 @@
+# AI Services SSL Reverse Proxy with IP Whitelisting
+# Domain: ${DOMAIN}
+#
+# USAGE:
+#   1. Copy this file to /etc/nginx/sites-available/${DOMAIN}
+#   2. Replace ${DOMAIN} with your actual domain
+#   3. Update IP addresses in the geo block
+#   4. Run: sudo certbot --nginx -d ${DOMAIN}
+#   5. Enable: sudo ln -s /etc/nginx/sites-available/${DOMAIN} /etc/nginx/sites-enabled/
+#   6. Test: sudo nginx -t
+#   7. Reload: sudo systemctl reload nginx
+
+# Define allowed IP addresses
+geo $allowed_ip {
+    default 0;
+    # Add your approved IP addresses here:
+    # x.x.x.x/32 1;           # Description
+    127.0.0.1/32 1;           # Localhost
+    # Private networks for internal access
+    10.0.0.0/8 1;             # Private networks
+    192.168.0.0/16 1;         # Private networks
+    172.16.0.0/12 1;          # Private networks (includes Docker)
+}
+
+# Rate limiting - 1000 requests per second for whitelisted IPs
+limit_req_zone $binary_remote_addr zone=ai_api:10m rate=1000r/s;
+
+server {
+    server_name ${DOMAIN};
+
+    # Security headers
+    add_header X-Frame-Options "DENY" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-XSS-Protection "1; mode=block" always;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header Content-Security-Policy "default-src 'self'" always;
+
+    # IP Whitelisting
+    if ($allowed_ip = 0) {
+        return 403 "Access denied from your IP";
+    }
+
+    # Rate limiting - allow burst of 100 requests
+    limit_req zone=ai_api burst=100 nodelay;
+
+    # Logging
+    access_log /var/log/nginx/${DOMAIN}.access.log;
+    error_log /var/log/nginx/${DOMAIN}.error.log;
+
+    # Root endpoint - health check
+    location / {
+        return 200 '{"status": "AI Services Online", "services": ["LLM", "Embeddings"], "auth": "Bearer token required"}';
+        add_header Content-Type application/json;
+    }
+
+    # LLM Service - Text Generation
+    location /v1/chat {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_cache_bypass $http_upgrade;
+        proxy_set_header Authorization $http_authorization;
+
+        # Timeouts for AI processing
+        proxy_connect_timeout 10s;
+        proxy_send_timeout 300s;
+        proxy_read_timeout 300s;
+
+        # Disable buffering for streaming
+        proxy_buffering off;
+        proxy_request_buffering off;
+    }
+
+    # LLM Service - Other endpoints
+    location ~* ^/v1/(completions|models)/?$ {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Authorization $http_authorization;
+
+        proxy_connect_timeout 10s;
+        proxy_send_timeout 60s;
+        proxy_read_timeout 60s;
+    }
+
+    # Embedding Service
+    location /v1/embeddings {
+        proxy_pass http://127.0.0.1:8001;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Authorization $http_authorization;
+
+        proxy_connect_timeout 10s;
+        proxy_send_timeout 60s;
+        proxy_read_timeout 60s;
+    }
+
+    # Health check endpoints
+    location /health {
+        proxy_pass http://127.0.0.1:8000/health;
+        proxy_set_header Authorization $http_authorization;
+    }
+
+    location /embedding-health {
+        proxy_pass http://127.0.0.1:8001/health;
+        proxy_set_header Authorization $http_authorization;
+    }
+
+    # Block access to sensitive paths
+    location ~ /\. {
+        deny all;
+    }
+
+    # Favicon
+    location = /favicon.ico {
+        log_not_found off;
+        access_log off;
+    }
+
+    # SSL will be configured by certbot
+    listen 80;
+}
